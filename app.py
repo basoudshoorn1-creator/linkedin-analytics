@@ -3,6 +3,11 @@ import pandas as pd
 import plotly.graph_objects as go
 import plotly.express as px
 import io
+import xlrd.book
+
+# Sommige LinkedIn .xls-exports bevatten tekens (bijv. emoji) die xlrd niet kan decoderen
+# (UnicodeDecodeError in unpack_SST_table). Vervang die tekens i.p.v. te crashen.
+xlrd.book.unicode = lambda b, enc: b.decode(enc, errors="replace")
 
 st.set_page_config(page_title="LinkedIn Analytics Dashboard", page_icon="🧬", layout="wide")
 
