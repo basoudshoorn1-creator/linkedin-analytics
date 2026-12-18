@@ -11,6 +11,18 @@ xlrd.book.unicode = lambda b, enc: b.decode(enc, errors="replace")
 
 st.set_page_config(page_title="LinkedIn Analytics Dashboard", page_icon="🧬", layout="wide")
 
+# LinkedIn-exports komen in de taal van het LinkedIn-account (NL of EN). Intern werkt de app met
+# de Nederlandse sheetnamen; Engelse sheets/kolommen worden bij het laden hiernaartoe vertaald.
+SHEET_EN_NL = {"All posts":"Alle bijdragen","Metrics":"Statistieken","New followers":"Nieuwe volgers",
+               "Visitor metrics":"Statistieken over bezoekers","Location":"Locatie","Job function":"Functie",
+               "Seniority":"Senioriteitsniveau","Industry":"Branche","Company size":"Bedrijfsgrootte"}
+SHEET_NL_EN = {v: k for k, v in SHEET_EN_NL.items()}
+
+def read_sheet(xl, nl_name, **kw):
+    """Lees een sheet op Nederlandse naam, of op de Engelse equivalent als de export Engels is."""
+    name = nl_name if nl_name in xl.sheet_names else SHEET_NL_EN.get(nl_name, nl_name)
+    return pd.read_excel(xl, sheet_name=name, **kw)
+
 ORANGE = "#EA5B0C"
 BLUE   = "#08A4D4"
 GREEN  = "#8CB63C"
@@ -34,10 +46,12 @@ TRELLO_CLUSTER_MAP = {
 
 CLUSTER_DEF = {
     "Park ecosysteem":           {"type":"locatie","keys":["Randstad"]},
-    "Overheidsinstanties":       {"type":"mixed","branche_keys":["overheidsinstanties","Openbaar bestuur"],"locatie_keys":["Brussel"]},
-    "Internationale bekendheid": {"type":"locatie","keys":["Boston","Parijs","Zürich","Berlijn","Barcelona","London","Oxford","Cambridge","Kopenhagen","Stockholm","München","Leuven","Gent","New York","India"]},
-    "Positionering sector (LSH)":{"type":"branche","keys":["Biotechnologisch","Geneesmiddelen","Onderzoeksdiensten","Medische praktijken","Ziekenhuizen","medische apparatuur","diagnostisch"]},
-    "Onderwijs/talent":          {"type":"mixed","branche_keys":["onderwijs"],"seniority_keys":["Stagiair"],"functie_keys":["onderwijs"]},
+    # Zoektermen bevatten NL en EN varianten (een export heeft maar één taal, dus geen dubbeltelling).
+    # Een term die met "=" begint moet exact overeenkomen i.p.v. "bevat".
+    "Overheidsinstanties":       {"type":"mixed","branche_keys":["overheidsinstanties","Openbaar bestuur","Government Administration","Public Policy Offices"],"locatie_keys":["Brussel"]},  # "Brussel" zit ook in "Brussels" (EN)
+    "Internationale bekendheid": {"type":"locatie","keys":["Boston","Parijs","Paris","Zürich","Berlijn","Berlin","Barcelona","London","Oxford","Cambridge","Kopenhagen","Copenhagen","Stockholm","München","Munich","Leuven","Louvain","Gent","Ghent","New York","India"]},
+    "Positionering sector (LSH)":{"type":"branche","keys":["Biotechnologisch","Biotechnology Research","Geneesmiddelen","Pharmaceutical Manufacturing","Onderzoeksdiensten","Research Services","Medische praktijken","Medical Practices","Ziekenhuizen","Hospitals","medische apparatuur","Medical Equipment Manufacturing","diagnostisch","Diagnostic"]},
+    "Onderwijs/talent":          {"type":"mixed","branche_keys":["onderwijs","Higher Education","Primary and Secondary Education","=Education"],"seniority_keys":["Stagiair","Training"],"functie_keys":["onderwijs","=Education"]},
 }
 
 st.markdown("""<style>
@@ -51,7 +65,8 @@ st.markdown("""<style>
 @st.cache_data(show_spinner=False)
 def load_content(file_bytes):
     xl = pd.ExcelFile(io.BytesIO(file_bytes), engine="xlrd")
-    df_posts = pd.read_excel(xl, sheet_name="Alle bijdragen", header=1, skiprows=[0])
+    # header=1: rij 0 is een titelregel, rij 1 de kolomnamen. (Met skiprows=[0] erbij ging de eerste datarij verloren.)
+    df_posts = read_sheet(xl, "Alle bijdragen", header=1)
     df_posts.columns = ["Titel","Link","Soort","Campagne","Geplaatst_door","Aangemaakt","Campagne_start","Campagne_eind","Doelgroep","Weergaven","Weergaven2","Weergaven_buiten","Klikken","CTR","Interessant","Commentaren","Reposts","Gevolgd","Engagement_pct","Type_content"]
     df_posts = df_posts[df_posts["Aangemaakt"].notna()].copy()
     df_posts["Aangemaakt"] = pd.to_datetime(df_posts["Aangemaakt"], errors="coerce")
@@ -64,7 +79,7 @@ def load_content(file_bytes):
         df_posts[col] = pd.to_numeric(df_posts[col], errors="coerce").fillna(0).astype(int)
     df_posts["Engagement_pct"] = pd.to_numeric(df_posts["Engagement_pct"], errors="coerce").fillna(0)*100
     df_posts["CTR"] = pd.to_numeric(df_posts["CTR"], errors="coerce").fillna(0)*100
-    df_stats = pd.read_excel(xl, sheet_name="Statistieken", header=1, skiprows=[0])
+    df_stats = read_sheet(xl, "Statistieken", header=1)
     df_stats.columns = ["Datum","Weergaven_spontaan","Weergaven_gesponsord","Weergaven_totaal","Unieke_weergaven","Klikken_spontaan","Klikken_gesponsord","Klikken_totaal","Reacties_spontaan","Reacties_gesponsord","Reacties_totaal","Comments_spontaan","Comments_gesponsord","Comments_totaal","Reposts_spontaan","Reposts_gesponsord","Reposts_totaal","Engagement_spontaan","Engagement_gesponsord","Engagement_totaal"]
     df_stats["Datum"] = pd.to_datetime(df_stats["Datum"], errors="coerce")
     df_stats = df_stats[df_stats["Datum"].notna()]
@@ -73,17 +88,20 @@ def load_content(file_bytes):
 @st.cache_data(show_spinner=False)
 def load_followers(file_bytes):
     xl = pd.ExcelFile(io.BytesIO(file_bytes), engine="xlrd")
-    df_growth = pd.read_excel(xl, sheet_name="Nieuwe volgers")
+    df_growth = read_sheet(xl, "Nieuwe volgers").rename(columns={"Date":"Datum","Total followers":"Totaal aantal volgers"})
     df_growth["Datum"] = pd.to_datetime(df_growth["Datum"])
-    sheets = {s: pd.read_excel(xl, sheet_name=s) for s in ["Locatie","Functie","Senioriteitsniveau","Branche","Bedrijfsgrootte"]}
+    sheets = {s: read_sheet(xl, s) for s in ["Locatie","Functie","Senioriteitsniveau","Branche","Bedrijfsgrootte"]}
     return df_growth, sheets
 
 @st.cache_data(show_spinner=False)
 def load_visitors(file_bytes):
     xl = pd.ExcelFile(io.BytesIO(file_bytes), engine="xlrd")
-    df_visits = pd.read_excel(xl, sheet_name="Statistieken over bezoekers")
+    df_visits = read_sheet(xl, "Statistieken over bezoekers").rename(columns={
+        "Date":"Datum",
+        "Total page views (total)":"Totaal aantal paginaweergaven (totaal)",
+        "Total unique visitors (total)":"Totaal aantal unieke bezoekers (totaal)"})
     df_visits["Datum"] = pd.to_datetime(df_visits["Datum"])
-    sheets = {s: pd.read_excel(xl, sheet_name=s) for s in ["Locatie","Functie","Senioriteitsniveau","Branche","Bedrijfsgrootte"]}
+    sheets = {s: read_sheet(xl, s) for s in ["Locatie","Functie","Senioriteitsniveau","Branche","Bedrijfsgrootte"]}
     return df_visits, sheets
 
 @st.cache_data(show_spinner=False)
@@ -134,20 +152,26 @@ def post_table(df):
     d["Klikken"] = d["Klikken"].apply(lambda v: f"{v:,}".replace(",","."))
     st.dataframe(d, use_container_width=True, hide_index=True)
 
+def _sum_matches(df, key):
+    """Som de volgers van alle rijen waarvan het label de zoekterm bevat ("=term" = exacte match)."""
+    labels = df[df.columns[0]].astype(str).str.strip()
+    if key.startswith("="):
+        mask = labels.str.lower() == key[1:].lower()
+    else:
+        mask = labels.str.contains(key, na=False, case=False, regex=False)
+    return int(pd.to_numeric(df.loc[mask, df.columns[1]], errors="coerce").fillna(0).sum())
+
 def cluster_score(fol_sheets, name):
     c = CLUSTER_DEF[name]
     total = 0
     if c["type"] == "locatie":
-        df = fol_sheets["Locatie"]; col = df.columns[1]
-        for k in c["keys"]: total += int(df[df[df.columns[0]].str.contains(k,na=False,case=False)][col].sum())
+        total += sum(_sum_matches(fol_sheets["Locatie"], k) for k in c["keys"])
     elif c["type"] == "branche":
-        df = fol_sheets["Branche"]; col = df.columns[1]
-        for k in c["keys"]: total += int(df[df[df.columns[0]].str.contains(k,na=False,case=False)][col].sum())
+        total += sum(_sum_matches(fol_sheets["Branche"], k) for k in c["keys"])
     elif c["type"] == "mixed":
         for sheet, dict_key in [("Locatie","locatie_keys"),("Branche","branche_keys"),("Senioriteitsniveau","seniority_keys"),("Functie","functie_keys")]:
             if dict_key in c:
-                df = fol_sheets[sheet]; col = df.columns[1]
-                for k in c[dict_key]: total += int(df[df[df.columns[0]].str.contains(k,na=False,case=False)][col].sum())
+                total += sum(_sum_matches(fol_sheets[sheet], k) for k in c[dict_key])
     return total
 
 # ═══════════════ MAIN ═══════════════
@@ -431,10 +455,9 @@ if "👥 Volgers" in tm:
 # ── BEZOEKERS TAB ──
 if "👁 Bezoekers" in tm:
     with tm["👁 Bezoekers"]:
-        vcols=[c for c in vis_data.columns if "totaal" in c.lower() and "uniek" not in c.lower() and "pagina" not in c.lower()]
-        ucols=[c for c in vis_data.columns if "unieke bezoekers" in c.lower() and "totaal" in c.lower()]
-        tc=vcols[0] if vcols else vis_data.columns[1]
-        uc=ucols[0] if ucols else vis_data.columns[2]
+        # Totaal over alle pagina's (overzicht + werken bij + vacatures), alle apparaten
+        tc="Totaal aantal paginaweergaven (totaal)" if "Totaal aantal paginaweergaven (totaal)" in vis_data.columns else vis_data.columns[1]
+        uc="Totaal aantal unieke bezoekers (totaal)" if "Totaal aantal unieke bezoekers (totaal)" in vis_data.columns else vis_data.columns[2]
         # Monthly comparison
         vis_data["Maand"] = vis_data["Datum"].dt.to_period("M").astype(str)
         vis_monthly = vis_data.groupby("Maand").agg(Views=(tc,"sum"), Uniek=(uc,"sum")).reset_index()
